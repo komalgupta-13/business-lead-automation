@@ -1,0 +1,522 @@
+{
+  "name": "Business Lead Automation Workflow v2.1",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b3a10001-0000-4000-8000-000000000001",
+      "name": "Webhook - Receive Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        320
+      ],
+      "webhookId": "lead-automation-webhook-v2"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const body = $input.item.json.body || $input.item.json;\n\nconst name = (body.name || \"\").trim();\nconst email = (body.email || \"\").trim().toLowerCase();\nconst company = (body.company || \"\").trim();\nconst message = (body.message || \"\").trim();\nconst phone = (body.phone || \"\").trim();\n\nconsole.log(`INFO Lead received: ${email || \"missing-email\"}`);\n\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nconst errors = [];\n\nif (!name) errors.push(\"name is required\");\nif (!email || !emailRegex.test(email)) errors.push(\"valid email is required\");\nif (!company) errors.push(\"company is required\");\nif (!message) errors.push(\"message is required\");\n\nif (errors.length > 0) {\n  console.error(`ERROR Validation failed: ${errors.join(\", \")}`);\n  return {\n    json: {\n      is_valid: false,\n      errors,\n    },\n  };\n}\n\nlet score = 0;\nif (company.length >= 2) score += 20;\n\nconst freeDomains = [\"gmail.com\", \"yahoo.com\", \"hotmail.com\", \"outlook.com\", \"icloud.com\"];\nconst emailDomain = email.split(\"@\")[1] || \"\";\nif (emailDomain && !freeDomains.includes(emailDomain)) score += 20;\n\nif (message.length >= 30) score += 20;\n\nconst intentKeywords = [\"automation\", \"sales\", \"crm\", \"workflow\", \"api\", \"integration\", \"system\", \"quote\", \"pricing\"];\nconst lowerMsg = message.toLowerCase();\nif (intentKeywords.some((kw) => lowerMsg.includes(kw))) score += 30;\n\nconst digitsOnly = phone.replace(/\\D/g, \"\");\nif (digitsOnly.length >= 10) score += 10;\n\nlet priority = \"Low\";\nif (score >= 80) priority = \"High\";\nelse if (score >= 50) priority = \"Medium\";\n\nconsole.log(`INFO Lead scored: ${score} | Priority: ${priority}`);\n\nreturn {\n  json: {\n    is_valid: true,\n    lead_payload: {\n      name,\n      email,\n      company,\n      message,\n      score,\n      priority,\n    },\n  },\n};"
+      },
+      "id": "b3a10002-0000-4000-8000-000000000002",
+      "name": "Code - Validate & Score Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-is-valid",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "b3a10003-0000-4000-8000-000000000003",
+      "name": "IF - Lead Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"rejected\",\n  \"errors\": {{ JSON.stringify($json.errors) }}\n}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "b3a10004-0000-4000-8000-000000000004",
+      "name": "Respond - 400 Invalid Lead",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        920,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/leads",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.lead_payload) }}",
+        "options": {
+          "timeout": 5000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "b3a10005-0000-4000-8000-000000000005",
+      "name": "HTTP Request - FastAPI POST /leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        220
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\n  \"status\": \"backend_error\",\n  \"message\": \"Lead could not be processed. Backend unavailable.\"\n}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "id": "b3a10006-0000-4000-8000-000000000006",
+      "name": "Respond - 503 FastAPI Unavailable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1180,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 201,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "201 Created"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 409,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "409 Duplicate"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 400,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "400 Bad Request"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 422,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "422 Validation Mismatch"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 500,
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "500+ Server/DB Error"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "b3a10007-0000-4000-8000-000000000007",
+      "name": "Switch - FastAPI Status Code",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1180,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "cond-high-priority",
+              "leftValue": "={{ $json.body.priority }}",
+              "rightValue": "High",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "id": "b3a10008-0000-4000-8000-000000000008",
+      "name": "IF - High Priority?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#sales-leads"
+        },
+        "text": "=\ud83d\udea8 *High Priority Lead*\n\n*Name:* {{ $json.body.name }}\n*Company:* {{ $json.body.company }}\n*Email:* {{ $json.body.email }}\n*Score:* {{ $json.body.score }}\n*Priority:* {{ $json.body.priority }}\n*Status:* {{ $json.body.status }}",
+        "otherOptions": {}
+      },
+      "id": "b3a10009-0000-4000-8000-000000000009",
+      "name": "Slack - Notify Sales Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        -100
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"created\", storage: \"SUCCESS\", notification: \"SENT\", lead: $('IF - High Priority?').item.json.body }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "b3a10010-0000-4000-8000-000000000010",
+      "name": "Respond - 201 Stored + Alert Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2020,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"created_alert_failed\", storage: \"SUCCESS\", notification: \"FAILED\", lead: $('IF - High Priority?').item.json.body }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "b3a10011-0000-4000-8000-000000000011",
+      "name": "Respond - 201 Stored (Slack Failed)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2020,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"created\", storage: \"SUCCESS\", notification: \"SKIPPED_LOW_OR_MEDIUM\", lead: $json.body }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "b3a10012-0000-4000-8000-000000000012",
+      "name": "Respond - 201 Stored Only",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1740,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\n  \"status\": \"duplicate_skipped\",\n  \"message\": \"Lead with this email already exists in PostgreSQL.\"\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "b3a10013-0000-4000-8000-000000000013",
+      "name": "Respond - 200 Duplicate Skipped (From 409)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1460,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"validation_error\",\n  \"detail\": {{ JSON.stringify($json.body || $json) }}\n}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "b3a10014-0000-4000-8000-000000000014",
+      "name": "Respond - 400/422 API Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1460,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"database_or_server_error\",\n  \"detail\": {{ JSON.stringify($json.body || $json) }}\n}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "b3a10015-0000-4000-8000-000000000015",
+      "name": "Respond - 502 Backend/DB Failure",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1460,
+        560
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Receive Lead": {
+      "main": [
+        [
+          {
+            "node": "Code - Validate & Score Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Validate & Score Lead": {
+      "main": [
+        [
+          {
+            "node": "IF - Lead Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Lead Valid?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - FastAPI POST /leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 400 Invalid Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - FastAPI POST /leads": {
+      "main": [
+        [
+          {
+            "node": "Switch - FastAPI Status Code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 503 FastAPI Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - FastAPI Status Code": {
+      "main": [
+        [
+          {
+            "node": "IF - High Priority?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 200 Duplicate Skipped (From 409)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 400/422 API Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 400/422 API Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 502 Backend/DB Failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 502 Backend/DB Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - High Priority?": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify Sales Team",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 201 Stored Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify Sales Team": {
+      "main": [
+        [
+          {
+            "node": "Respond - 201 Stored + Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - 201 Stored (Slack Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
